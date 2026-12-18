@@ -78,15 +78,35 @@ def ask_llm(system: str, user: str, max_tokens: int = 900) -> str:
     s = st.session_state
     cfg = PROVIDERS[s.provider]
     client = OpenAI(base_url=cfg["base_url"], api_key=s.api_key or "ollama")
-    resp = client.chat.completions.create(
-        model=s.model,
-        max_tokens=max_tokens,
-        messages=[
-            {"role": "system", "content": system},
-            {"role": "user", "content": user},
-        ],
-    )
+    try:
+        resp = client.chat.completions.create(
+            model=s.model,
+            max_tokens=max_tokens,
+            messages=[
+                {"role": "system", "content": system},
+                {"role": "user", "content": user},
+            ],
+        )
+    except Exception as e:  # asli wajah screen pe dikhao (Streamlit cloud error chhupa deta hai)
+        detail = getattr(e, "message", None) or str(e)
+        st.error(f"AI provider error ({type(e).__name__}): {detail}\n\n"
+                 f"Provider: {s.provider} | Model: {s.model}\n\n"
+                 "Sidebar mein sahi model chuno, aur API key check karo.")
+        st.stop()
     return resp.choices[0].message.content.strip()
+
+
+@st.cache_data(ttl=600, show_spinner=False)
+def list_models(provider: str, api_key: str) -> list:
+    """Provider se asli available model names mangta hai (404 'model not found' se bachne ke liye)."""
+    cfg = PROVIDERS[provider]
+    try:
+        client = OpenAI(base_url=cfg["base_url"], api_key=api_key or "ollama")
+        ids = [m.id.replace("models/", "") for m in client.models.list().data]
+    except Exception:
+        return []
+    skip = ("whisper", "guard", "tts", "embed", "orpheus", "playai", "imagen", "veo", "aqa", "vision-preview")
+    return sorted(i for i in ids if not any(k in i.lower() for k in skip))
 
 
 def extract_json(text: str) -> dict:
@@ -218,12 +238,20 @@ with st.sidebar:
     if s.provider != prev:  # provider badla to uska default model set karo
         s.model = PROVIDERS[s.provider]["model"]
         st.rerun()
-    s.model = st.text_input("Model", value=s.model)
     if PROVIDERS[s.provider]["needs_key"]:
         s.api_key = st.text_input("API key", value=s.api_key, type="password",
                                   help=PROVIDERS[s.provider]["key_help"])
     else:
         st.caption(PROVIDERS[s.provider]["key_help"] + ". Ollama app chalu rakhna.")
+    # Key aane ke baad provider ke asli models ki list dikhao
+    avail = list_models(s.provider, s.api_key) if (s.api_key or not PROVIDERS[s.provider]["needs_key"]) else []
+    if avail:
+        if s.model not in avail:
+            s.model = avail[0]
+        s.model = st.selectbox("Model (provider ki live list)", avail, index=avail.index(s.model))
+    else:
+        s.model = st.text_input("Model", value=s.model,
+                                help="Key daalne ke baad yahan available models ki list aa jayegi")
     s.role = st.selectbox("Interview role", list(ROLES), index=list(ROLES).index(s.role), disabled=s.started)
     s.level = st.selectbox("Level", DIFFICULTY, index=DIFFICULTY.index(s.level), disabled=s.started)
     s.total_q = st.slider("Questions", 3, 15, s.total_q, disabled=s.started)
